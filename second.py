@@ -1,99 +1,75 @@
-# Import Libraries
 import cv2
-import time
 import mediapipe as mp
+import time
+import math
 
-# Grabbing the Holistic Model from Mediapipe and
-# Initializing the Model
-mp_holistic = mp.solutions.holistic
-holistic_model = mp_holistic.Holistic(
-    min_detection_confidence=0.5,
-    min_tracking_confidence=0.5
-)
+mp_face_mesh = mp.solutions.face_mesh
+face_mesh = mp_face_mesh.FaceMesh(max_num_faces=1, min_detection_confidence=0.5, min_tracking_confidence=0.5)
 
-# Initializing the drawing utils for drawing the facial landmarks on image
-mp_drawing = mp.solutions.drawing_utils
+cap = cv2.VideoCapture(0)
 
-# (0) in VideoCapture is used to connect to your computer's default camera
-capture = cv2.VideoCapture(0)
+BLINK_START = None
+blink_count = 0
+blink_sequence = []
 
-# Initializing current time and precious time for calculating the FPS
-previousTime = 0
-currentTime = 0
+eye_closed = False
 
-while capture.isOpened():
-    # capture frame by frame
-    ret, frame = capture.read()
+# Updated landmarks for more reliable EAR
+LEFT_EYE = [159, 145, 153, 154, 155, 133]
+RIGHT_EYE = [386, 374, 380, 381, 382, 263]
 
-    # resizing the frame for better view
-    frame = cv2.resize(frame, (800, 600))
+def calculate_EAR(landmarks, eye_points, w, h):
+    coords = [(int(landmarks[p].x * w), int(landmarks[p].y * h)) for p in eye_points]
+    # Vertical distances
+    A = math.dist(coords[1], coords[4])
+    B = math.dist(coords[2], coords[3])
+    # Horizontal distance
+    C = math.dist(coords[0], coords[5])
+    EAR = (A + B) / (2.0 * C)
+    return EAR
 
-    # Converting the from BGR to RGB
-    image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+while cap.isOpened():
+    ret, frame = cap.read()
+    if not ret:
+        break
 
-    # Making predictions using holistic model
-    # To improve performance, optionally mark the image as not writeable to
-    # pass by reference.
-    image.flags.writeable = False
-    results = holistic_model.process(image)
-    image.flags.writeable = True
+    h, w, _ = frame.shape
+    image_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    results = face_mesh.process(image_rgb)
 
-    # Converting back the RGB image to BGR
-    image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+    if results.multi_face_landmarks:
+        landmarks = results.multi_face_landmarks[0].landmark
 
-    # Drawing the Facial Landmarks
-    mp_drawing.draw_landmarks(
-      image,
-      results.face_landmarks,
-      mp_holistic.FACEMESH_CONTOURS,
-      mp_drawing.DrawingSpec(
-        color=(255,0,255),
-        thickness=1,
-        circle_radius=1
-      ),
-      mp_drawing.DrawingSpec(
-        color=(0,255,255),
-        thickness=1,
-        circle_radius=1
-      )
-    )
+        left_EAR = calculate_EAR(landmarks, LEFT_EYE, w, h)
+        right_EAR = calculate_EAR(landmarks, RIGHT_EYE, w, h)
+        avg_EAR = (left_EAR + right_EAR) / 2.0
 
-    # Drawing Right hand Land Marks
-    mp_drawing.draw_landmarks(
-      image, 
-      results.right_hand_landmarks, 
-      mp_holistic.HAND_CONNECTIONS
-    )
+        # Print EAR to tune threshold
+        cv2.putText(frame, f"EAR: {avg_EAR:.2f}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0,255,0), 2)
 
-    # Drawing Left hand Land Marks
-    mp_drawing.draw_landmarks(
-      image, 
-      results.left_hand_landmarks, 
-      mp_holistic.HAND_CONNECTIONS
-    )
-    
-    # Calculating the FPS
-    currentTime = time.time()
-    fps = 1 / (currentTime-previousTime)
-    previousTime = currentTime
-    
-    # Displaying FPS on the image
-    cv2.putText(image, str(int(fps))+" FPS", (10, 70), cv2.FONT_HERSHEY_COMPLEX, 1, (0,255,0), 2)
+        # Blink detection
+        EAR_THRESHOLD = 0.25  # try 0.25–0.28 if needed
+        if avg_EAR < EAR_THRESHOLD:
+            if not eye_closed:
+                eye_closed = True
+                BLINK_START = time.time()
+        else:
+            if eye_closed:
+                eye_closed = False
+                duration = time.time() - BLINK_START
+                BLINK_START = None
+                blink_count += 1
+                if duration < 0.3:
+                    blink_sequence.append('.')
+                else:
+                    blink_sequence.append('-')
+                print(f"Blink #{blink_count}: {blink_sequence}")
 
-    # Display the resulting image
-    cv2.imshow("Facial and Hand Landmarks", image)
+    cv2.putText(frame, f"Blink Count: {blink_count}", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 1, (0,0,255), 2)
+    cv2.imshow("Blink to Morse Test", frame)
 
-    # Enter key 'q' to break the loop
     if cv2.waitKey(5) & 0xFF == ord('q'):
         break
 
-# When all the process is done
-# Release the capture and destroy all windows
-capture.release()
+cap.release()
 cv2.destroyAllWindows()
-
-
-
-
-
-
